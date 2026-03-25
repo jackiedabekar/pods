@@ -16,6 +16,8 @@
   <img src="https://img.shields.io/badge/PgBouncer-1.25-blue" alt="PgBouncer" />
   <img src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" alt="Docker Compose" />
   <img src="https://img.shields.io/badge/Replication-Streaming-green" alt="Streaming Replication" />
+  <img src="https://img.shields.io/badge/Prometheus-Monitoring-E6522C?logo=prometheus&logoColor=white" alt="Prometheus" />
+  <img src="https://img.shields.io/badge/Grafana-Dashboard-F46800?logo=grafana&logoColor=white" alt="Grafana" />
 </p>
 
 ---
@@ -47,6 +49,9 @@ docker compose down
 | **Replica N** | Standby (R/O) | `5435+` | Dynamically added via `./pods.sh add` |
 | **PgBouncer** | Connection Pooler | `6432` | Transaction-mode pooling with named read/write pools |
 | **Health API** | Monitoring | `8080` | REST API exposing cluster health, replication lag, node status |
+| **Prometheus** | Metrics | `9090` | Scrapes all exporters, stores time-series data |
+| **Grafana** | Dashboards | `3000` | Pre-built dashboards for cluster, replication, resources |
+| **cAdvisor** | Resources | `8081` | Container CPU, RAM, and network metrics |
 
 ### Data Flow
 
@@ -100,7 +105,7 @@ Dynamically add or remove read replicas without editing any config files.
 ./pods.sh status           # Full cluster health overview
 ```
 
-Each `add` automatically: creates a replication slot, generates a compose override, adds a PgBouncer read pool, starts the container, and waits for streaming confirmation. See [Scaling Documentation](documentation/scaling.md) for details.
+Each `add` automatically: creates a replication slot, generates a compose override, adds a PgBouncer read pool, spins up a postgres_exporter, updates Prometheus targets, starts the container, and waits for streaming confirmation. See [Scaling Documentation](documentation/scaling.md) for details.
 
 ## Health API
 
@@ -115,6 +120,24 @@ curl http://localhost:8080/health/replication # Replication lag & slots
 
 See [Health API Documentation](documentation/health-api.md) for response schemas and integration guide.
 
+## Monitoring (Prometheus + Grafana)
+
+Full observability with a pre-built dashboard. Open **http://localhost:3000** (default: `admin` / `pods_admin`).
+
+**Dashboard panels:**
+- **Cluster Overview** — UP/DOWN status per node, active connections, database size
+- **Replication** — Lag in bytes over time, WAL retained per slot
+- **Queries & Throughput** — TPS per node, active/idle queries, row operations (insert/update/delete rates)
+- **Connections per Node** — Connection state breakdown for master and each replica
+- **PgBouncer** — Client/server connections, waiting clients, queries per second per pool
+- **Container CPU** — CPU usage over time + current snapshot per container
+- **Container Memory** — RAM usage over time + current snapshot per container
+- **Resource Summary** — Total CPU/RAM for PG nodes and full stack
+
+Exporters auto-scale with replicas — `./pods.sh add` creates a postgres_exporter and updates Prometheus targets automatically.
+
+See [Monitoring Documentation](documentation/monitoring.md) for metrics reference, PromQL queries, and configuration.
+
 ## Project Structure
 
 ```
@@ -125,9 +148,16 @@ pods/
 ├── .gitignore
 ├── pods.sh                         # Replica scaling management script
 ├── config/
-│   └── pgbouncer/
-│       ├── pgbouncer.ini           # Pool definitions & settings
-│       └── userlist.txt            # PgBouncer auth credentials
+│   ├── pgbouncer/
+│   │   ├── pgbouncer.ini           # Pool definitions & settings
+│   │   └── userlist.txt            # PgBouncer auth credentials
+│   ├── prometheus/
+│   │   ├── prometheus.yml          # Scrape targets & jobs
+│   │   └── pg_targets.json         # Dynamic replica targets (auto-managed)
+│   └── grafana/
+│       ├── provisioning/           # Auto-provisioned datasource & dashboard config
+│       └── dashboards/
+│           └── pods-cluster.json   # Pre-built cluster overview dashboard
 ├── scripts/
 │   ├── master-init.sh              # Creates replication user & slots
 │   └── replica-init.sh             # Runs pg_basebackup & configures standby
@@ -148,7 +178,8 @@ pods/
     ├── environment.md              # Environment variables reference
     ├── operations.md               # Ops, monitoring & troubleshooting
     ├── health-api.md               # Health API endpoints & responses
-    └── scaling.md                  # Dynamic replica scaling guide
+    ├── scaling.md                  # Dynamic replica scaling guide
+    └── monitoring.md              # Prometheus, Grafana, exporters, metrics
 ```
 
 ## Documentation
@@ -162,6 +193,7 @@ pods/
 | [Operations](documentation/operations.md) | Start/stop, log viewing, replication monitoring queries, data reset, troubleshooting guide |
 | [Health API](documentation/health-api.md) | REST endpoints, response schemas, auto-discovery, integration with load balancers |
 | [Scaling](documentation/scaling.md) | `pods.sh` commands, how dynamic replicas work, override file, PgBouncer auto-config |
+| [Monitoring](documentation/monitoring.md) | Prometheus config, Grafana dashboards, all exporters, metrics reference, PromQL queries |
 
 ## Key Design Decisions
 
