@@ -5,7 +5,10 @@ MASTER_HOST="master"
 MASTER_PORT=5432
 REPL_USER="${PGUSER:-replicator}"
 REPL_PASS="${PGPASSWORD:-replicator123}"
-PGDATA="/var/lib/postgresql/data"
+
+# PG 18+ uses pg_ctlcluster-style path: /var/lib/postgresql/data/<major>/main
+PG_MAJOR=$(postgres --version | grep -oP '\d+' | head -1)
+PGDATA="/var/lib/postgresql/data/${PG_MAJOR}/main"
 
 # Slot name must be passed via REPLICATION_SLOT env var
 SLOT_NAME="${REPLICATION_SLOT:?REPLICATION_SLOT env var is required}"
@@ -23,8 +26,10 @@ if [ ! -s "$PGDATA/PG_VERSION" ]; then
     # Small extra wait for replication user to be created
     sleep 3
 
-    # Clean data dir and take base backup
+    # Ensure target directory exists and is clean
+    mkdir -p "$PGDATA"
     rm -rf "$PGDATA"/*
+
     PGPASSWORD="$REPL_PASS" pg_basebackup \
         -h "$MASTER_HOST" \
         -p "$MASTER_PORT" \
@@ -46,7 +51,7 @@ EOF
 fi
 
 # Ensure correct ownership
-chown -R postgres:postgres "$PGDATA"
+chown -R postgres:postgres /var/lib/postgresql
 chmod 700 "$PGDATA"
 
 # Start postgres as the postgres user
