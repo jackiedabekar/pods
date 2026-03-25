@@ -14,6 +14,8 @@ services:
     volumes:
       - ./data/master:/var/lib/postgresql
       - ./scripts/master-init.sh:/docker-entrypoint-initdb.d/init.sh
+      - ./backup/backup.sh:/usr/local/bin/backup.sh:ro
+      - ./backup/data:/backup
     command: >
       postgres
         -c wal_level=replica
@@ -25,6 +27,8 @@ services:
         -c io_method=io_uring
         -c shared_preload_libraries='pg_stat_statements'
         -c pg_stat_statements.track=all
+        -c archive_mode=on
+        -c archive_command='backup.sh archive-wal %p %f'
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
       interval: 5s
@@ -106,6 +110,35 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+    depends_on:
+      master:
+        condition: service_healthy
+    networks:
+      - pg_network
+
+  # ── Backup Service ────────────────────────────────────────────
+
+  backup:
+    build: ./backup
+    container_name: pg_backup
+    restart: unless-stopped
+    environment:
+      MASTER_HOST: master
+      MASTER_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_DB: ${POSTGRES_DB}
+      REPLICATION_USER: ${REPLICATION_USER}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD}
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-0 2 * * *}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-7}
+      BACKUP_COMPRESSION: ${BACKUP_COMPRESSION:-gzip}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+      AWS_S3_BUCKET: ${AWS_S3_BUCKET:-}
+      AWS_S3_PREFIX: ${AWS_S3_PREFIX:-pods-backup}
+    volumes:
+      - ./backup/data:/backup
     depends_on:
       master:
         condition: service_healthy
