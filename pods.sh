@@ -24,6 +24,7 @@ REPLICATION_USER="${REPLICATION_USER:-replicator}"
 REPLICATION_PASSWORD="${REPLICATION_PASSWORD:-replicator123}"
 OVERRIDE_FILE="docker-compose.override.yml"
 PGBOUNCER_INI="config/pgbouncer/pgbouncer.ini"
+PROMETHEUS_TARGETS="config/prometheus/pg_targets.json"
 
 # Base port for dynamic replicas (replica3 = 5435, replica4 = 5436, ...)
 BASE_PORT=5435
@@ -283,6 +284,82 @@ reload_pgbouncer() {
     fi
 }
 
+# ── Monitoring: Prometheus targets + exporter management ─────────────────────
+
+update_prometheus_targets() {
+    # Rebuild pg_targets.json from all dynamic replicas
+    local targets="["
+    local first=true
+
+    if [ -f "$OVERRIDE_FILE" ]; then
+        for name in $(grep -oP '^\s{2}(replica\d+):' "$OVERRIDE_FILE" | sed 's/://;s/^ *//' || true); do
+            if [ "$first" = true ]; then
+                first=false
+            else
+                targets+=","
+            fi
+            targets+="
+  {
+    \"targets\": [\"pg-exporter-${name}:9187\"],
+    \"labels\": {
+      \"instance\": \"${name}\",
+      \"role\": \"replica\"
+    }
+  }"
+        done
+    fi
+
+    targets+="
+]"
+    echo "$targets" > "$PROMETHEUS_TARGETS"
+}
+
+add_exporter_to_override() {
+    local name="$1"
+    local exporter_name="pg-exporter-${name}"
+    local dsn="postgresql://\${POSTGRES_USER:-postgres}:\${POSTGRES_PASSWORD:-postgres123}@${name}:5432/\${POSTGRES_DB:-appdb}?sslmode=disable"
+
+    # Append exporter service to override file
+    cat >> "$OVERRIDE_FILE" <<EOF
+
+  ${exporter_name}:
+    image: prometheuscommunity/postgres-exporter:latest
+    container_name: pg_exporter_${name}
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_NAME: "${dsn}"
+    depends_on:
+      master:
+        condition: service_healthy
+    networks:
+      - pg_network
+EOF
+}
+
+remove_exporter_from_override() {
+    local name="$1"
+    local exporter_name="pg-exporter-${name}"
+
+    if [ ! -f "$OVERRIDE_FILE" ]; then
+        return
+    fi
+
+    # Remove the exporter service block from override
+    # Match from "  pg-exporter-NAME:" to the next service or end of file
+    sed -i "/^  ${exporter_name}:/,/^  [a-z]/{/^  ${exporter_name}:/d;/^  [a-z]/!d}" "$OVERRIDE_FILE" 2>/dev/null || true
+    # Clean up any trailing empty lines
+    sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$OVERRIDE_FILE" 2>/dev/null || true
+}
+
+reload_prometheus() {
+    if docker ps --format '{{.Names}}' | grep -q pg_prometheus; then
+        # Prometheus reloads config on SIGHUP when --web.enable-lifecycle is set
+        docker exec pg_prometheus kill -HUP 1 2>/dev/null || \
+            curl -s -X POST http://localhost:${PROMETHEUS_PORT:-9090}/-/reload 2>/dev/null || true
+        echo -e "${GREEN}Prometheus reloaded${NC}"
+    fi
+}
+
 # ── Commands ─────────────────────────────────────────────────────────────────
 
 cmd_add() {
@@ -345,16 +422,28 @@ cmd_add() {
     add_pgbouncer_pool "$name"
     echo -e "${GREEN}done${NC}"
 
-    # 5. Start the replica
-    echo -n "  Starting ${name} container... "
-    docker compose up -d "$name" > /dev/null 2>&1
+    # 5. Add postgres_exporter for this replica
+    echo -n "  Adding postgres_exporter for ${name}... "
+    add_exporter_to_override "$name"
     echo -e "${GREEN}done${NC}"
 
-    # 6. Reload PgBouncer
+    # 6. Update Prometheus targets
+    echo -n "  Updating Prometheus targets... "
+    update_prometheus_targets
+    echo -e "${GREEN}done${NC}"
+
+    # 7. Start the replica + exporter
+    echo -n "  Starting ${name} container... "
+    docker compose up -d "$name" "pg-exporter-${name}" > /dev/null 2>&1
+    echo -e "${GREEN}done${NC}"
+
+    # 8. Reload PgBouncer and Prometheus
     echo -n "  Reloading PgBouncer... "
     reload_pgbouncer
+    echo -n "  Reloading Prometheus... "
+    reload_prometheus
 
-    # 7. Wait for replica to be ready
+    # 9. Wait for replica to be ready
     echo -n "  Waiting for ${name} to start streaming... "
     local attempts=0
     while [ $attempts -lt 30 ]; do
@@ -409,10 +498,10 @@ cmd_remove() {
 
     echo -e "${CYAN}Removing ${name}...${NC}"
 
-    # 1. Stop the container
-    echo -n "  Stopping ${name}... "
-    docker compose stop "$name" > /dev/null 2>&1 || true
-    docker compose rm -f "$name" > /dev/null 2>&1 || true
+    # 1. Stop the container and its exporter
+    echo -n "  Stopping ${name} and exporter... "
+    docker compose stop "$name" "pg-exporter-${name}" > /dev/null 2>&1 || true
+    docker compose rm -f "$name" "pg-exporter-${name}" > /dev/null 2>&1 || true
     echo -e "${GREEN}done${NC}"
 
     # 2. Drop replication slot
@@ -431,7 +520,12 @@ cmd_remove() {
     remove_pgbouncer_pool "$name"
     reload_pgbouncer
 
-    # 5. Clean data (optional prompt)
+    # 5. Update Prometheus targets
+    echo -n "  Updating Prometheus targets... "
+    update_prometheus_targets
+    reload_prometheus
+
+    # 6. Clean data (optional prompt)
     echo ""
     echo -e "${YELLOW}  Data directory data/${name}/ was NOT deleted.${NC}"
     echo "  To remove it:  docker run --rm -v ./data:/data alpine rm -rf /data/${name}"

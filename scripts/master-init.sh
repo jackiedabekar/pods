@@ -15,3 +15,8 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
     SELECT pg_create_physical_replication_slot('replica1_slot');
     SELECT pg_create_physical_replication_slot('replica2_slot');
 EOSQL
+
+# Enable pg_stat_statements for query monitoring
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
+    CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+EOSQL
