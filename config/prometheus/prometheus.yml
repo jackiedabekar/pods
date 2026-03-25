@@ -1,0 +1,50 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # ── PostgreSQL Exporters (base) ──────────────────────────────
+  - job_name: 'postgres-master'
+    static_configs:
+      - targets: ['pg-exporter-master:9187']
+        labels:
+          instance: 'master'
+          role: 'primary'
+
+  - job_name: 'postgres-replica1'
+    static_configs:
+      - targets: ['pg-exporter-replica1:9187']
+        labels:
+          instance: 'replica1'
+          role: 'replica'
+
+  - job_name: 'postgres-replica2'
+    static_configs:
+      - targets: ['pg-exporter-replica2:9187']
+        labels:
+          instance: 'replica2'
+          role: 'replica'
+
+  # ── Dynamic Replica Exporters (managed by pods.sh) ───────────
+  - job_name: 'postgres-dynamic'
+    file_sd_configs:
+      - files:
+          - '/etc/prometheus/pg_targets.json'
+        refresh_interval: 30s
+
+  # ── PgBouncer Exporter ──────────────────────────────────────
+  - job_name: 'pgbouncer'
+    static_configs:
+      - targets: ['pgbouncer-exporter:9127']
+        labels:
+          instance: 'pgbouncer'
+
+  # ── cAdvisor (Container Resources) ──────────────────────────
+  - job_name: 'cadvisor'
+    static_configs:
+      - targets: ['cadvisor:8080']
+    metric_relabel_configs:
+      # Only keep metrics for our pg_ containers
+      - source_labels: [name]
+        regex: 'pg_.*'
+        action: keep

@@ -1,0 +1,9 @@
+[
+  {
+    "targets": ["pg-exporter-replica3:9187"],
+    "labels": {
+      "instance": "replica3",
+      "role": "replica"
+    }
+  }
+]

@@ -1,0 +1,23 @@
+services:
+  replica3:
+    image: postgres:${PG_VERSION:-18}
+    container_name: pg_replica3
+    restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      PGUSER: ${REPLICATION_USER}
+      PGPASSWORD: ${REPLICATION_PASSWORD}
+      REPLICATION_SLOT: replica3_slot
+    ports:
+      - "5435:5432"
+    volumes:
+      - ./data/replica3:/var/lib/postgresql
+      - ./scripts/replica-init.sh:/replica-init.sh
+    entrypoint: /replica-init.sh
+    command: ["postgres", "-c", "hot_standby=on", "-c", "io_method=io_uring"]
+    depends_on:
+      master:
+        condition: service_healthy
+    networks:
+      - pg_network
