@@ -1,8 +1,10 @@
 services:
   master:
-    image: postgres:${PG_VERSION:-16}
+    image: postgres:${PG_VERSION:-18}
     container_name: pg_master
     restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -10,7 +12,7 @@ services:
     ports:
       - "5440:5432"
     volumes:
-      - ./data/master:/var/lib/postgresql/data
+      - ./data/master:/var/lib/postgresql
       - ./scripts/master-init.sh:/docker-entrypoint-initdb.d/init.sh
     command: >
       postgres
@@ -20,6 +22,7 @@ services:
         -c hot_standby=on
         -c max_replication_slots=4
         -c listen_addresses='*'
+        -c io_method=io_uring
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
       interval: 5s
@@ -29,9 +32,11 @@ services:
       - pg_network
 
   replica1:
-    image: postgres:${PG_VERSION:-16}
+    image: postgres:${PG_VERSION:-18}
     container_name: pg_replica1
     restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
     environment:
       PGUSER: ${REPLICATION_USER}
       PGPASSWORD: ${REPLICATION_PASSWORD}
@@ -39,10 +44,10 @@ services:
     ports:
       - "5433:5432"
     volumes:
-      - ./data/replica1:/var/lib/postgresql/data
+      - ./data/replica1:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
     entrypoint: /replica-init.sh
-    command: ["postgres", "-c", "hot_standby=on"]
+    command: ["postgres", "-c", "hot_standby=on", "-c", "io_method=io_uring"]
     depends_on:
       master:
         condition: service_healthy
@@ -50,9 +55,11 @@ services:
       - pg_network
 
   replica2:
-    image: postgres:${PG_VERSION:-16}
+    image: postgres:${PG_VERSION:-18}
     container_name: pg_replica2
     restart: unless-stopped
+    security_opt:
+      - seccomp:unconfined
     environment:
       PGUSER: ${REPLICATION_USER}
       PGPASSWORD: ${REPLICATION_PASSWORD}
@@ -60,10 +67,10 @@ services:
     ports:
       - "5434:5432"
     volumes:
-      - ./data/replica2:/var/lib/postgresql/data
+      - ./data/replica2:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
     entrypoint: /replica-init.sh
-    command: ["postgres", "-c", "hot_standby=on"]
+    command: ["postgres", "-c", "hot_standby=on", "-c", "io_method=io_uring"]
     depends_on:
       master:
         condition: service_healthy
@@ -79,6 +86,30 @@ services:
     volumes:
       - ./config/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini
       - ./config/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt
+    depends_on:
+      master:
+        condition: service_healthy
+    networks:
+      - pg_network
+
+  health-api:
+    build: ./health-api
+    container_name: pg_health_api
+    restart: unless-stopped
+    ports:
+      - "${HEALTH_API_PORT:-8080}:8080"
+    environment:
+      MASTER_HOST: master
+      MASTER_PORT: 5432
+      REPLICA1_HOST: replica1
+      REPLICA1_PORT: 5432
+      REPLICA2_HOST: replica2
+      REPLICA2_PORT: 5432
+      PGBOUNCER_HOST: pgbouncer
+      PGBOUNCER_PORT: 6432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
     depends_on:
       master:
         condition: service_healthy
