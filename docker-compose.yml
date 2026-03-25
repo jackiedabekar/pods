@@ -1,0 +1,90 @@
+services:
+  master:
+    image: postgres:${PG_VERSION:-16}
+    container_name: pg_master
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "5440:5432"
+    volumes:
+      - ./data/master:/var/lib/postgresql/data
+      - ./scripts/master-init.sh:/docker-entrypoint-initdb.d/init.sh
+    command: >
+      postgres
+        -c wal_level=replica
+        -c max_wal_senders=4
+        -c wal_keep_size=256MB
+        -c hot_standby=on
+        -c max_replication_slots=4
+        -c listen_addresses='*'
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - pg_network
+
+  replica1:
+    image: postgres:${PG_VERSION:-16}
+    container_name: pg_replica1
+    restart: unless-stopped
+    environment:
+      PGUSER: ${REPLICATION_USER}
+      PGPASSWORD: ${REPLICATION_PASSWORD}
+      REPLICATION_SLOT: replica1_slot
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./data/replica1:/var/lib/postgresql/data
+      - ./scripts/replica-init.sh:/replica-init.sh
+    entrypoint: /replica-init.sh
+    command: ["postgres", "-c", "hot_standby=on"]
+    depends_on:
+      master:
+        condition: service_healthy
+    networks:
+      - pg_network
+
+  replica2:
+    image: postgres:${PG_VERSION:-16}
+    container_name: pg_replica2
+    restart: unless-stopped
+    environment:
+      PGUSER: ${REPLICATION_USER}
+      PGPASSWORD: ${REPLICATION_PASSWORD}
+      REPLICATION_SLOT: replica2_slot
+    ports:
+      - "5434:5432"
+    volumes:
+      - ./data/replica2:/var/lib/postgresql/data
+      - ./scripts/replica-init.sh:/replica-init.sh
+    entrypoint: /replica-init.sh
+    command: ["postgres", "-c", "hot_standby=on"]
+    depends_on:
+      master:
+        condition: service_healthy
+    networks:
+      - pg_network
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    container_name: pg_bouncer
+    restart: unless-stopped
+    ports:
+      - "${PGBOUNCER_PORT:-6432}:6432"
+    volumes:
+      - ./config/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini
+      - ./config/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt
+    depends_on:
+      master:
+        condition: service_healthy
+    networks:
+      - pg_network
+
+networks:
+  pg_network:
+    driver: bridge
