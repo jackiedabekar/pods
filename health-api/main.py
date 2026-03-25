@@ -6,21 +6,11 @@ import psycopg2
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="P.O.D.S. Health API", version="1.0.0")
+app = FastAPI(title="P.O.D.S. Health API", version="2.0.0")
 
 MASTER = {
     "host": os.environ.get("MASTER_HOST", "master"),
     "port": int(os.environ.get("MASTER_PORT", 5432)),
-}
-REPLICAS = {
-    "replica1": {
-        "host": os.environ.get("REPLICA1_HOST", "replica1"),
-        "port": int(os.environ.get("REPLICA1_PORT", 5432)),
-    },
-    "replica2": {
-        "host": os.environ.get("REPLICA2_HOST", "replica2"),
-        "port": int(os.environ.get("REPLICA2_PORT", 5432)),
-    },
 }
 PG_USER = os.environ.get("POSTGRES_USER", "postgres")
 PG_PASS = os.environ.get("POSTGRES_PASSWORD", "postgres123")
@@ -57,6 +47,23 @@ def query_all(host, port, sql):
         cur.execute(sql)
         columns = [desc[0] for desc in cur.description]
         return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def discover_replicas():
+    """Auto-discover replicas from replication slots on master."""
+    try:
+        slots = query_all(MASTER["host"], MASTER["port"], """
+            SELECT slot_name FROM pg_replication_slots
+            WHERE slot_type = 'physical'
+        """)
+        replicas = {}
+        for slot in slots:
+            # replica3_slot -> replica3
+            name = slot["slot_name"].replace("_slot", "")
+            replicas[name] = {"host": name, "port": 5432}
+        return replicas
+    except Exception:
+        return {}
 
 
 def check_node(host, port):
@@ -129,13 +136,12 @@ def get_replication_slots():
 def root():
     return {
         "service": "P.O.D.S. Health API",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "endpoints": {
-            "/health": "Full cluster health overview",
+            "/health": "Full cluster health (auto-discovers all replicas)",
             "/health/master": "Master node status",
-            "/health/replica1": "Replica 1 status",
-            "/health/replica2": "Replica 2 status",
-            "/health/replication": "Replication status and lag",
+            "/health/{replica_name}": "Specific replica status (e.g., /health/replica3)",
+            "/health/replication": "Replication streams, lag, and slot details",
         },
     }
 
@@ -143,20 +149,26 @@ def root():
 @app.get("/health")
 def cluster_health():
     master = check_node(MASTER["host"], MASTER["port"])
+    replicas_config = discover_replicas()
     replicas = {
         name: check_node(cfg["host"], cfg["port"])
-        for name, cfg in REPLICAS.items()
+        for name, cfg in replicas_config.items()
     }
     replication = get_replication_status()
     slots = get_replication_slots()
 
+    healthy_count = sum(1 for r in replicas.values() if r["status"] == "healthy")
+    total_replicas = len(replicas)
+
     all_healthy = (
         master["status"] == "healthy"
-        and all(r["status"] == "healthy" for r in replicas.values())
+        and healthy_count == total_replicas
     )
 
     result = {
         "cluster_status": "healthy" if all_healthy else "degraded",
+        "total_nodes": 1 + total_replicas,
+        "healthy_nodes": (1 if master["status"] == "healthy" else 0) + healthy_count,
         "master": master,
         "replicas": replicas,
         "replication": replication,
@@ -173,22 +185,23 @@ def master_health():
     return JSONResponse(content=result, status_code=status_code)
 
 
-@app.get("/health/{replica_name}")
-def replica_health(replica_name: str):
-    if replica_name not in REPLICAS:
-        return JSONResponse(
-            content={"error": f"Unknown node: {replica_name}"},
-            status_code=404,
-        )
-    cfg = REPLICAS[replica_name]
-    result = check_node(cfg["host"], cfg["port"])
-    status_code = 200 if result["status"] == "healthy" else 503
-    return JSONResponse(content=result, status_code=status_code)
-
-
 @app.get("/health/replication")
 def replication_health():
     return {
         "replication": get_replication_status(),
         "replication_slots": get_replication_slots(),
     }
+
+
+@app.get("/health/{replica_name}")
+def replica_health(replica_name: str):
+    replicas = discover_replicas()
+    if replica_name not in replicas:
+        return JSONResponse(
+            content={"error": f"Unknown replica: {replica_name}. Active replicas: {list(replicas.keys())}"},
+            status_code=404,
+        )
+    cfg = replicas[replica_name]
+    result = check_node(cfg["host"], cfg["port"])
+    status_code = 200 if result["status"] == "healthy" else 503
+    return JSONResponse(content=result, status_code=status_code)

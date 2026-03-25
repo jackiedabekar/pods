@@ -17,10 +17,10 @@ services:
     command: >
       postgres
         -c wal_level=replica
-        -c max_wal_senders=4
+        -c max_wal_senders=10
         -c wal_keep_size=256MB
         -c hot_standby=on
-        -c max_replication_slots=4
+        -c max_replication_slots=10
         -c listen_addresses='*'
         -c io_method=io_uring
     healthcheck:
@@ -101,12 +101,6 @@ services:
     environment:
       MASTER_HOST: master
       MASTER_PORT: 5432
-      REPLICA1_HOST: replica1
-      REPLICA1_PORT: 5432
-      REPLICA2_HOST: replica2
-      REPLICA2_PORT: 5432
-      PGBOUNCER_HOST: pgbouncer
-      PGBOUNCER_PORT: 6432
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
