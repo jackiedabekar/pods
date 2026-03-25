@@ -51,6 +51,7 @@ docker compose down
 | **Health API** | Monitoring | `8080` | REST API exposing cluster health, replication lag, node status |
 | **Prometheus** | Metrics | `9090` | Scrapes all exporters, stores time-series data |
 | **Grafana** | Dashboards | `3000` | Pre-built dashboards for cluster, replication, resources |
+| **Backup** | Scheduled Backups | — | pg_basebackup + WAL archiving, S3/local, cron-scheduled |
 | **cAdvisor** | Resources | `8081` | Container CPU, RAM, and network metrics |
 
 ### Data Flow
@@ -138,6 +139,24 @@ Exporters auto-scale with replicas — `./pods.sh add` creates a postgres_export
 
 See [Monitoring Documentation](documentation/monitoring.md) for metrics reference, PromQL queries, and configuration.
 
+## Backup & Restore
+
+Automated backups with scheduled `pg_basebackup` snapshots and continuous WAL archiving. Supports local storage and S3.
+
+```bash
+./pods.sh backup             # Immediate full backup
+./pods.sh backup-list        # List all backups with sizes
+./pods.sh restore full_25-03-2026_14-30-00.tar.gz  # Restore a backup
+```
+
+- **Schedule**: Configurable via `BACKUP_SCHEDULE` (default: daily at 2 AM)
+- **Retention**: Auto-cleanup after `BACKUP_RETENTION_DAYS` (default: 7 days)
+- **Storage**: Auto-detects S3 when `AWS_ACCESS_KEY_ID` + `AWS_S3_BUCKET` are set; otherwise stores locally
+- **WAL archiving**: Continuous via `archive_command` for point-in-time recovery capability
+- **Naming**: `full_DD-MM-YYYY_HH-MM-SS.tar.gz`
+
+See [Backup Documentation](documentation/backup.md) for S3 setup, restore procedures, and architecture details.
+
 ## Project Structure
 
 ```
@@ -165,6 +184,11 @@ pods/
 │   ├── Dockerfile                  # Python 3.13 slim image
 │   ├── requirements.txt            # FastAPI, uvicorn, psycopg2
 │   └── main.py                     # Health API with auto-discovery
+├── backup/
+│   ├── Dockerfile                  # Backup container (postgres:18 + cron + awscli)
+│   ├── backup.sh                   # Full backup, WAL archive, cleanup, list
+│   ├── restore.sh                  # Restore a backup to target directory
+│   └── entrypoint.sh               # Cron scheduler entrypoint
 ├── data/                           # Persistent PostgreSQL data (gitignored)
 │   ├── master/
 │   ├── replica1/
@@ -179,7 +203,8 @@ pods/
     ├── operations.md               # Ops, monitoring & troubleshooting
     ├── health-api.md               # Health API endpoints & responses
     ├── scaling.md                  # Dynamic replica scaling guide
-    └── monitoring.md              # Prometheus, Grafana, exporters, metrics
+    ├── monitoring.md              # Prometheus, Grafana, exporters, metrics
+    └── backup.md                  # Backup & restore guide
 ```
 
 ## Documentation
@@ -194,6 +219,7 @@ pods/
 | [Health API](documentation/health-api.md) | REST endpoints, response schemas, auto-discovery, integration with load balancers |
 | [Scaling](documentation/scaling.md) | `pods.sh` commands, how dynamic replicas work, override file, PgBouncer auto-config |
 | [Monitoring](documentation/monitoring.md) | Prometheus config, Grafana dashboards, all exporters, metrics reference, PromQL queries |
+| [Backup & Restore](documentation/backup.md) | Scheduled backups, WAL archiving, S3/local storage, restore procedures |
 
 ## Key Design Decisions
 

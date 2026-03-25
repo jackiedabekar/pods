@@ -638,17 +638,100 @@ cmd_status() {
     echo ""
 }
 
+cmd_backup() {
+    echo -e "${CYAN}Running full backup...${NC}"
+    docker exec pg_backup backup.sh full
+}
+
+cmd_backup_list() {
+    docker exec pg_backup backup.sh list
+}
+
+cmd_restore() {
+    local backup_name="${1:-}"
+    if [ -z "$backup_name" ]; then
+        echo -e "${RED}Usage: $0 restore <backup_name>${NC}"
+        echo ""
+        echo "Available backups:"
+        docker exec pg_backup backup.sh list
+        exit 1
+    fi
+
+    echo -e "${YELLOW}WARNING: This will restore backup '${backup_name}' to the master.${NC}"
+    echo -e "${YELLOW}The master will be stopped and its data replaced.${NC}"
+    read -rp "Continue? [y/N] " confirm
+    if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+        echo "Aborted."
+        exit 0
+    fi
+
+    echo -e "${CYAN}Restoring backup: ${backup_name}${NC}"
+
+    # 1. Stop replicas and master
+    echo -n "  Stopping replicas... "
+    docker compose stop replica1 replica2 > /dev/null 2>&1 || true
+    if [ -f "$OVERRIDE_FILE" ]; then
+        for name in $(grep -oP '^\s{2}(replica\d+):' "$OVERRIDE_FILE" | sed 's/://;s/^ *//' || true); do
+            docker compose stop "$name" > /dev/null 2>&1 || true
+        done
+    fi
+    echo -e "${GREEN}done${NC}"
+
+    echo -n "  Stopping master... "
+    docker compose stop master > /dev/null 2>&1
+    echo -e "${GREEN}done${NC}"
+
+    # 2. Restore backup via the backup container
+    echo -n "  Extracting backup... "
+    docker exec pg_backup restore.sh "$backup_name" /restore
+    echo -e "${GREEN}done${NC}"
+
+    # 3. Replace master data
+    echo -n "  Replacing master data... "
+    docker run --rm -v ./data/master:/data -v backup_data:/backup alpine sh -c \
+        "rm -rf /data/* && cp -a /restore/* /data/"
+    docker exec pg_backup rm -rf /restore
+    echo -e "${GREEN}done${NC}"
+
+    # 4. Start master and replicas
+    echo -n "  Starting master... "
+    docker compose start master > /dev/null 2>&1
+    echo -e "${GREEN}done${NC}"
+
+    echo -n "  Waiting for master to be ready... "
+    local attempts=0
+    while [ $attempts -lt 30 ]; do
+        if docker exec pg_master pg_isready -U "$POSTGRES_USER" > /dev/null 2>&1; then
+            break
+        fi
+        sleep 2
+        attempts=$((attempts + 1))
+    done
+    echo -e "${GREEN}ready${NC}"
+
+    echo -n "  Starting replicas... "
+    docker compose start replica1 replica2 > /dev/null 2>&1 || true
+    echo -e "${GREEN}done${NC}"
+
+    echo ""
+    echo -e "${GREEN}Restore complete!${NC}"
+    echo "  Run './pods.sh status' to verify cluster health."
+}
+
 cmd_help() {
     print_header
     echo ""
     echo "Usage: ./pods.sh <command> [args]"
     echo ""
     echo "Commands:"
-    echo "  add [name]      Add a new read replica (auto-names if omitted)"
-    echo "  remove <name>   Remove a dynamic replica"
-    echo "  list            List all replicas and their status"
-    echo "  status          Show detailed cluster status"
-    echo "  help            Show this help message"
+    echo "  add [name]            Add a new read replica (auto-names if omitted)"
+    echo "  remove <name>         Remove a dynamic replica"
+    echo "  list                  List all replicas and their status"
+    echo "  status                Show detailed cluster status"
+    echo "  backup                Run an immediate full backup"
+    echo "  backup-list           List all available backups"
+    echo "  restore <backup>      Restore a backup to master"
+    echo "  help                  Show this help message"
     echo ""
     echo "Examples:"
     echo "  ./pods.sh add                # Adds replica3 (auto-named)"
@@ -656,15 +739,21 @@ cmd_help() {
     echo "  ./pods.sh remove replica3    # Removes replica3"
     echo "  ./pods.sh list               # Lists all replicas"
     echo "  ./pods.sh status             # Full cluster health"
+    echo "  ./pods.sh backup             # Immediate full backup"
+    echo "  ./pods.sh backup-list        # Show all backups"
+    echo "  ./pods.sh restore full_25-03-2026_14-30-00.tar.gz"
     echo ""
 }
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 
 case "${1:-help}" in
-    add)      cmd_add "${2:-}" ;;
-    remove)   cmd_remove "${2:-}" ;;
-    list)     cmd_list ;;
-    status)   cmd_status ;;
-    help|*)   cmd_help ;;
+    add)         cmd_add "${2:-}" ;;
+    remove)      cmd_remove "${2:-}" ;;
+    list)        cmd_list ;;
+    status)      cmd_status ;;
+    backup)      cmd_backup ;;
+    backup-list) cmd_backup_list ;;
+    restore)     cmd_restore "${2:-}" ;;
+    help|*)      cmd_help ;;
 esac
