@@ -665,6 +665,15 @@ cmd_restore() {
         exit 0
     fi
 
+    local backup_file="backup/data/full/${backup_name}"
+    if [ ! -f "$backup_file" ]; then
+        echo -e "${RED}Error: Backup file not found: ${backup_file}${NC}"
+        echo ""
+        echo "Available backups:"
+        ls backup/data/full/full_*.tar.gz 2>/dev/null | xargs -I{} basename {} | sed 's/^/  /' || echo "  (none)"
+        exit 1
+    fi
+
     echo -e "${CYAN}Restoring backup: ${backup_name}${NC}"
 
     # 1. Stop replicas and master
@@ -681,19 +690,15 @@ cmd_restore() {
     docker compose stop master > /dev/null 2>&1
     echo -e "${GREEN}done${NC}"
 
-    # 2. Restore backup via the backup container
-    echo -n "  Extracting backup... "
-    docker exec pg_backup restore.sh "$backup_name" /restore
-    echo -e "${GREEN}done${NC}"
-
-    # 3. Replace master data
+    # 2. Wipe master data and extract backup
     echo -n "  Replacing master data... "
-    docker run --rm -v ./data/master:/data -v backup_data:/backup alpine sh -c \
-        "rm -rf /data/* && cp -a /restore/* /data/"
-    docker exec pg_backup rm -rf /restore
+    docker run --rm \
+        -v ./data/master:/data \
+        -v ./backup/data/full:/backup-full:ro \
+        alpine sh -c "rm -rf /data/* && tar -xzf /backup-full/${backup_name} -C /data/"
     echo -e "${GREEN}done${NC}"
 
-    # 4. Start master and replicas
+    # 3. Start master and replicas
     echo -n "  Starting master... "
     docker compose start master > /dev/null 2>&1
     echo -e "${GREEN}done${NC}"
