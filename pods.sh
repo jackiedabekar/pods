@@ -112,13 +112,13 @@ generate_override() {
     container_name: pg_${name}
     restart: unless-stopped
     security_opt:
-      - seccomp:unconfined
+      - seccomp=config/seccomp-postgres.json
     environment:
       PGUSER: \${REPLICATION_USER}
       PGPASSWORD: \${REPLICATION_PASSWORD}
       REPLICATION_SLOT: ${slot_name}
     ports:
-      - \"${port}:5432\"
+      - \"127.0.0.1:${port}:5432\"
     volumes:
       - ./data/${name}:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
@@ -160,13 +160,13 @@ write_override_with_replica() {
     container_name: pg_${existing}
     restart: unless-stopped
     security_opt:
-      - seccomp:unconfined
+      - seccomp=config/seccomp-postgres.json
     environment:
       PGUSER: \${REPLICATION_USER}
       PGPASSWORD: \${REPLICATION_PASSWORD}
       REPLICATION_SLOT: ${existing_slot}
     ports:
-      - \"${existing_port}:5432\"
+      - \"127.0.0.1:${existing_port}:5432\"
     volumes:
       - ./data/${existing}:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
@@ -186,13 +186,13 @@ write_override_with_replica() {
     container_name: pg_${name}
     restart: unless-stopped
     security_opt:
-      - seccomp:unconfined
+      - seccomp=config/seccomp-postgres.json
     environment:
       PGUSER: \${REPLICATION_USER}
       PGPASSWORD: \${REPLICATION_PASSWORD}
       REPLICATION_SLOT: ${slot_name}
     ports:
-      - \"${port}:5432\"
+      - \"127.0.0.1:${port}:5432\"
     volumes:
       - ./data/${name}:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
@@ -235,13 +235,13 @@ remove_from_override() {
     container_name: pg_${r}
     restart: unless-stopped
     security_opt:
-      - seccomp:unconfined
+      - seccomp=config/seccomp-postgres.json
     environment:
       PGUSER: \${REPLICATION_USER}
       PGPASSWORD: \${REPLICATION_PASSWORD}
       REPLICATION_SLOT: ${r_slot}
     ports:
-      - \"${r_port}:5432\"
+      - \"127.0.0.1:${r_port}:5432\"
     volumes:
       - ./data/${r}:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
@@ -744,6 +744,9 @@ cmd_create_db() {
         exit 1
     fi
 
+    # Escape single quotes in password to prevent SQL injection
+    local safe_pass="${dbpass//\'/\'\'}"
+
     echo -e "${CYAN}Creating database '${dbname}' with user '${dbuser}'...${NC}"
 
     # 1. Create user on master
@@ -753,11 +756,11 @@ cmd_create_db() {
         "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${dbuser}'" 2>/dev/null)
     if [ "$user_exists" = "1" ]; then
         docker exec pg_master psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-            "ALTER USER ${dbuser} WITH ENCRYPTED PASSWORD '${dbpass}';" > /dev/null 2>&1
+            "ALTER USER ${dbuser} WITH ENCRYPTED PASSWORD '${safe_pass}';" > /dev/null 2>&1
         echo -e "${YELLOW}already exists, password updated${NC}"
     else
         docker exec pg_master psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
-            "CREATE USER ${dbuser} WITH ENCRYPTED PASSWORD '${dbpass}';" > /dev/null 2>&1
+            "CREATE USER ${dbuser} WITH ENCRYPTED PASSWORD '${safe_pass}';" > /dev/null 2>&1
         echo -e "${GREEN}done${NC}"
     fi
 

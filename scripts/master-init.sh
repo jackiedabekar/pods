@@ -6,9 +6,9 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
     CREATE USER ${REPLICATION_USER:-replicator} WITH REPLICATION ENCRYPTED PASSWORD '${REPLICATION_PASSWORD:-replicator123}';
 EOSQL
 
-# Allow replication connections from the Docker network
-echo "host replication ${REPLICATION_USER:-replicator} 0.0.0.0/0 md5" >> "$PGDATA/pg_hba.conf"
-echo "host all all 0.0.0.0/0 md5" >> "$PGDATA/pg_hba.conf"
+# Allow replication and client connections from Docker network only
+echo "host replication ${REPLICATION_USER:-replicator} 172.16.0.0/12 md5" >> "$PGDATA/pg_hba.conf"
+echo "host all all 172.16.0.0/12 md5" >> "$PGDATA/pg_hba.conf"
 
 # Create replication slots for each replica
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL

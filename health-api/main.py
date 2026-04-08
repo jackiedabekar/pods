@@ -3,10 +3,29 @@ import time
 from contextlib import contextmanager
 
 import psycopg2
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 
 app = FastAPI(title="P.O.D.S. Health API", version="2.0.0")
+
+API_KEY = os.environ.get("HEALTH_API_KEY", "")
+
+
+class APIKeyMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next):
+        if API_KEY and request.url.path != "/":
+            provided = request.headers.get("X-API-Key", "")
+            if provided != API_KEY:
+                return JSONResponse(
+                    content={"error": "Invalid or missing API key"},
+                    status_code=401,
+                )
+        return await call_next(request)
+
+
+if API_KEY:
+    app.add_middleware(APIKeyMiddleware)
 
 MASTER = {
     "host": os.environ.get("MASTER_HOST", "master"),

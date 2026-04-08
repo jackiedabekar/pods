@@ -4,13 +4,13 @@ services:
     container_name: pg_master
     restart: unless-stopped
     security_opt:
-      - seccomp:unconfined
+      - seccomp=config/seccomp-postgres.json
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "5440:5432"
+      - "127.0.0.1:5440:5432"
     volumes:
       - ./data/master:/var/lib/postgresql
       - ./scripts/master-init.sh:/docker-entrypoint-initdb.d/init.sh
@@ -42,13 +42,13 @@ services:
     container_name: pg_replica1
     restart: unless-stopped
     security_opt:
-      - seccomp:unconfined
+      - seccomp=config/seccomp-postgres.json
     environment:
       PGUSER: ${REPLICATION_USER}
       PGPASSWORD: ${REPLICATION_PASSWORD}
       REPLICATION_SLOT: replica1_slot
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - ./data/replica1:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
@@ -65,13 +65,13 @@ services:
     container_name: pg_replica2
     restart: unless-stopped
     security_opt:
-      - seccomp:unconfined
+      - seccomp=config/seccomp-postgres.json
     environment:
       PGUSER: ${REPLICATION_USER}
       PGPASSWORD: ${REPLICATION_PASSWORD}
       REPLICATION_SLOT: replica2_slot
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     volumes:
       - ./data/replica2:/var/lib/postgresql
       - ./scripts/replica-init.sh:/replica-init.sh
@@ -103,13 +103,14 @@ services:
     container_name: pg_health_api
     restart: unless-stopped
     ports:
-      - "${HEALTH_API_PORT:-8080}:8080"
+      - "127.0.0.1:${HEALTH_API_PORT:-8080}:8080"
     environment:
       MASTER_HOST: master
       MASTER_PORT: 5432
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      HEALTH_API_KEY: ${HEALTH_API_KEY:-}
     depends_on:
       master:
         condition: service_healthy
@@ -199,13 +200,22 @@ services:
     container_name: pg_cadvisor
     restart: unless-stopped
     ports:
-      - "${CADVISOR_PORT:-8081}:8080"
+      - "127.0.0.1:${CADVISOR_PORT:-8081}:8080"
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
-    privileged: true
+      - /dev/disk/:/dev/disk:ro
+    devices:
+      - /dev/kmsg
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
     networks:
       - pg_network
 
@@ -214,7 +224,7 @@ services:
     container_name: pg_prometheus
     restart: unless-stopped
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}'
@@ -234,7 +244,7 @@ services:
     container_name: pg_grafana
     restart: unless-stopped
     ports:
-      - "${GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-pods_admin}
