@@ -723,6 +723,111 @@ cmd_restore() {
     echo "  Run './pods.sh status' to verify cluster health."
 }
 
+cmd_create_db() {
+    local dbname="${1:-}"
+    local dbuser="${2:-}"
+    local dbpass="${3:-}"
+
+    if [ -z "$dbname" ] || [ -z "$dbuser" ] || [ -z "$dbpass" ]; then
+        echo -e "${RED}Usage: $0 create-db <dbname> <username> <password>${NC}"
+        echo "  Example: $0 create-db myapp myapp_user secretpass"
+        exit 1
+    fi
+
+    # Validate names (alphanumeric and underscores only)
+    if ! [[ "$dbname" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+        echo -e "${RED}Error: Database name must be alphanumeric (underscores allowed)${NC}"
+        exit 1
+    fi
+    if ! [[ "$dbuser" =~ ^[a-zA-Z_][a-zA-Z0-9_]*$ ]]; then
+        echo -e "${RED}Error: Username must be alphanumeric (underscores allowed)${NC}"
+        exit 1
+    fi
+
+    echo -e "${CYAN}Creating database '${dbname}' with user '${dbuser}'...${NC}"
+
+    # 1. Create user on master
+    echo -n "  Creating user ${dbuser}... "
+    local user_exists
+    user_exists=$(docker exec pg_master psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc \
+        "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '${dbuser}'" 2>/dev/null)
+    if [ "$user_exists" = "1" ]; then
+        docker exec pg_master psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+            "ALTER USER ${dbuser} WITH ENCRYPTED PASSWORD '${dbpass}';" > /dev/null 2>&1
+        echo -e "${YELLOW}already exists, password updated${NC}"
+    else
+        docker exec pg_master psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+            "CREATE USER ${dbuser} WITH ENCRYPTED PASSWORD '${dbpass}';" > /dev/null 2>&1
+        echo -e "${GREEN}done${NC}"
+    fi
+
+    # 2. Create database owned by the user
+    echo -n "  Creating database ${dbname}... "
+    local db_exists
+    db_exists=$(docker exec pg_master psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc \
+        "SELECT 1 FROM pg_database WHERE datname = '${dbname}'" 2>/dev/null)
+    if [ "$db_exists" = "1" ]; then
+        echo -e "${YELLOW}already exists${NC}"
+    else
+        docker exec pg_master psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c \
+            "CREATE DATABASE ${dbname} OWNER ${dbuser};" > /dev/null 2>&1
+        echo -e "${GREEN}done${NC}"
+    fi
+
+    # 3. Revoke public access, grant full privileges only to the new user
+    echo -n "  Configuring permissions... "
+    docker exec pg_master psql -U "$POSTGRES_USER" -d "$dbname" -c \
+        "REVOKE ALL ON DATABASE ${dbname} FROM PUBLIC;
+         GRANT ALL PRIVILEGES ON DATABASE ${dbname} TO ${dbuser};
+         GRANT ALL ON SCHEMA public TO ${dbuser};
+         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO ${dbuser};
+         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO ${dbuser};
+         ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO ${dbuser};" > /dev/null 2>&1
+    echo -e "${GREEN}done${NC}"
+
+    # 4. Add user to PgBouncer userlist
+    echo -n "  Adding user to PgBouncer userlist... "
+    if grep -q "\"${dbuser}\"" "$SCRIPT_DIR/config/pgbouncer/userlist.txt" 2>/dev/null; then
+        # Update existing password
+        sed -i "s/^\"${dbuser}\".*$/\"${dbuser}\" \"${dbpass}\"/" "$SCRIPT_DIR/config/pgbouncer/userlist.txt"
+        echo -e "${YELLOW}updated${NC}"
+    else
+        echo "\"${dbuser}\" \"${dbpass}\"" >> "$SCRIPT_DIR/config/pgbouncer/userlist.txt"
+        echo -e "${GREEN}done${NC}"
+    fi
+
+    # 5. Add PgBouncer database pools (write via master, read via replicas)
+    echo -n "  Adding PgBouncer pools... "
+    if ! grep -q "^${dbname}" "$PGBOUNCER_INI" 2>/dev/null; then
+        local pool_lines="${dbname} = host=master port=5432 dbname=${dbname}"
+        pool_lines+="\n${dbname}_read1 = host=replica1 port=5432 dbname=${dbname}"
+        pool_lines+="\n${dbname}_read2 = host=replica2 port=5432 dbname=${dbname}"
+
+        # Add dynamic replica pools if they exist
+        if [ -f "$OVERRIDE_FILE" ]; then
+            for rname in $(grep -oP '^\s{2}(replica\d+):' "$OVERRIDE_FILE" | sed 's/://;s/^ *//' || true); do
+                pool_lines+="\n${dbname}_${rname} = host=${rname} port=5432 dbname=${dbname}"
+            done
+        fi
+
+        sed -i "/^; Default/i ${pool_lines}" "$PGBOUNCER_INI"
+        echo -e "${GREEN}done${NC}"
+    else
+        echo -e "${YELLOW}already exists${NC}"
+    fi
+
+    # 6. Reload PgBouncer
+    echo -n "  Reloading PgBouncer... "
+    reload_pgbouncer
+
+    echo ""
+    echo -e "${GREEN}Database '${dbname}' created successfully!${NC}"
+    echo -e "  Owner:         ${dbuser}"
+    echo -e "  Direct:        psql -h localhost -p ${MASTER_PORT:-5440} -U ${dbuser} -d ${dbname}"
+    echo -e "  PgBouncer:     psql -h localhost -p 6432 -U ${dbuser} -d ${dbname}"
+    echo -e "  Read pool:     psql -h localhost -p 6432 -U ${dbuser} -d ${dbname}_read1"
+}
+
 cmd_help() {
     print_header
     echo ""
@@ -735,6 +840,7 @@ cmd_help() {
     echo "  status                Show detailed cluster status"
     echo "  backup                Run an immediate full backup"
     echo "  backup-list           List all available backups"
+    echo "  create-db <db> <user> <pass>  Create a new database with dedicated user"
     echo "  restore <backup>      Restore a backup to master"
     echo "  help                  Show this help message"
     echo ""
@@ -746,6 +852,7 @@ cmd_help() {
     echo "  ./pods.sh status             # Full cluster health"
     echo "  ./pods.sh backup             # Immediate full backup"
     echo "  ./pods.sh backup-list        # Show all backups"
+    echo "  ./pods.sh create-db myapp myapp_user secretpass"
     echo "  ./pods.sh restore full_25-03-2026_14-30-00.tar.gz"
     echo ""
 }
@@ -759,6 +866,7 @@ case "${1:-help}" in
     status)      cmd_status ;;
     backup)      cmd_backup ;;
     backup-list) cmd_backup_list ;;
+    create-db)   cmd_create_db "${2:-}" "${3:-}" "${4:-}" ;;
     restore)     cmd_restore "${2:-}" ;;
     help|*)      cmd_help ;;
 esac

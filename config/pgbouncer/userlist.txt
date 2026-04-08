@@ -1,1 +1,2 @@
 "postgres" "postgres123"
+"salesx_user" "Xlr8ed52123"
