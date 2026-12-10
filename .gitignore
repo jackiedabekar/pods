@@ -1,3 +1,6 @@
 data/
 backup/data/
 .env
+
+.claude/*
+CLAUDE.md
